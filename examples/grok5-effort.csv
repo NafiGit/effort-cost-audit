@@ -1,0 +1,6 @@
+model,effort,score,cost_per_task,tasks
+Grok 5,high,60,2.98,1000
+Grok 5,max,60,6.97,1000
+Claude Opus 5.6,high,61,2.20,1000
+GPT-6.3 Astra,extra-high,59,3.39,1000
+Gemini 4 Neon,extra-high,59,10.79,1000
