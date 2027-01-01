@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>effort-cost-audit</title>
+<style>
+  :root { --bg:#0f0e0c; --panel:#191714; --line:#332e25; --text:#ece6da; --muted:#a59d8d; --gold:#d9ad5b; --bad:#f0a28a; --badbg:#2e1a14; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:1200px; margin:0 auto; padding:32px 24px 48px; }
+  h1 { margin:0 0 4px; font-size:28px; color:var(--gold); letter-spacing:-0.01em; }
+  h2 { margin:0 0 12px; font-size:16px; color:var(--gold); }
+  p { margin:0 0 12px; }
+  .muted { color:var(--muted); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:20px; margin-top:20px; }
+  .badge { display:inline-block; border:1px solid var(--gold); color:var(--gold); border-radius:4px; padding:1px 8px; font-size:12px; font-weight:600; text-transform:uppercase; margin-right:8px; }
+  textarea, input { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; font:13px/1.6 ui-monospace, Menlo, Consolas, monospace; padding:8px 10px; }
+  textarea { width:100%; min-height:170px; resize:vertical; }
+  textarea:focus, input:focus, button:focus-visible { outline:2px solid var(--gold); outline-offset:1px; }
+  .controls { display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+  input { width:90px; }
+  button { background:var(--gold); color:#17130a; border:0; border-radius:6px; padding:9px 28px; font:600 15px system-ui, sans-serif; cursor:pointer; }
+  a { color:var(--gold); }
+  .error { color:var(--bad); background:var(--badbg); border-radius:6px; padding:10px 14px; margin-top:12px; }
+  .stats { display:grid; grid-template-columns:1fr 1fr 2fr; gap:16px; margin-top:20px; }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 20px; }
+  .stat span { display:block; color:var(--muted); font-size:13px; }
+  .stat strong { display:block; font-size:24px; color:var(--gold); overflow-wrap:anywhere; }
+  .stat small { color:var(--muted); }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-size:12px; text-transform:uppercase; font-weight:600; }
+  .num { text-align:right; white-space:nowrap; }
+  tr.dominated td { background:var(--badbg); }
+  tr.dominated .status { color:var(--bad); font-weight:600; }
+  [hidden] { display:none !important; }
+  @media (max-width:760px) { .stats { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>effort-cost-audit</h1>
+  <p class="muted">Find reasoning-effort settings that cost more without scoring higher. A row is dominated when another row scores at least as high and costs no more, and is better on at least one of the two.</p>
+
+  <section class="panel">
+    <h2>Eval results (CSV)</h2>
+    <p id="demo-note"><span class="badge">Demo data</span>Figures as reported in public coverage, not independently verified. Task count of 1,000 is illustrative. Sources:
+      <a href="https://www.digitalapplied.com/blog/grok-5-beta-price-benchmarks" rel="noreferrer">digitalapplied.com</a> and
+      <a href="https://explainx.ai/blog/grok-5-beta-ultra-60-intelligence-index-tesla-spacex-benchmarks-claimed-vs-verified-december-2026" rel="noreferrer">explainx.ai</a>.</p>
+    <textarea id="csv" spellcheck="false" aria-label="CSV input">model,effort,score,cost_per_task,tasks
+Grok 5,high,60,2.98,1000
+Grok 5,max,60,6.97,1000
+Claude Opus 5.6,high,61,2.20,1000
+GPT-6.3 Astra,extra-high,59,3.39,1000
+Gemini 4 Neon,extra-high,59,10.79,1000</textarea>
+    <div class="controls">
+      <label for="min">Minimum score (optional)</label>
+      <input id="min" inputmode="decimal" value="60">
+      <button id="run" type="button">Audit</button>
+    </div>
+    <div id="error" class="error" role="alert" hidden></div>
+  </section>
+
+  <div id="results" aria-live="polite">
+    <div class="stats">
+      <div class="stat"><span>Dominated rows</span><strong id="count"></strong></div>
+      <div class="stat"><span>Total waste</span><strong id="waste"></strong></div>
+      <div class="stat"><span id="rec-label"></span><strong id="rec"></strong><small id="rec-detail"></small></div>
+    </div>
+    <section class="panel scroll">
+      <table>
+        <thead><tr><th>Model</th><th>Effort</th><th class="num">Score</th><th class="num">Cost / task</th><th class="num">Tasks</th><th>Status</th><th>Dominated by</th><th class="num">Waste</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+    <p class="muted" style="margin-top:12px">Scores are only comparable if they come from the same benchmark, version and scoring setup.</p>
+  </div>
+</main>
+<script>
+"use strict";
+const REQUIRED = ["model", "effort", "score", "cost_per_task"];
+const COLUMNS = REQUIRED.concat("tasks");
+const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+const $ = (id) => document.getElementById(id);
+const demoText = $("csv").value;
+
+function splitCsv(text) {
+  const records = [];
+  let fields = [], field = "", quoted = false, closed = false, line = 1;
+  const endField = () => { fields.push(field); field = ""; closed = false; };
+  const endRecord = () => {
+    endField();
+    if (fields.some((f) => f.trim())) records.push({ line, fields });
+    fields = [];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') { quoted = false; closed = true; }
+      else { field += c; if (c === "\n") line++; }
+    } else if (c === ",") endField();
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      endRecord();
+      line++;
+    } else if (closed) throw new Error(`line ${line}: malformed CSV: text after closing quote`);
+    else if (c === '"' && field === "") quoted = true;
+    else field += c;
+  }
+  if (quoted) throw new Error(`line ${line}: malformed CSV: unclosed quote`);
+  if (field || fields.length || closed) endRecord();
+  return records;
+}
+
+function toNumber(value, name, where) {
+  const s = value.trim();
+  if (!NUMBER.test(s)) throw new Error(`${where}: ${name} must be a number, got '${s}'`);
+  const n = Number(s);
+  if (!Number.isFinite(n)) throw new Error(`${where}: ${name} must be finite`);
+  return n;
+}
+
+function parseRows(text) {
+  const records = splitCsv(text.replace(/^\uFEFF/, ""));
+  if (records.length < 2) {
+    if (records.length) checkHeader(records[0]);
+    throw new Error("no data rows found");
+  }
+  const header = checkHeader(records[0]);
+  const seen = new Map();
+  return records.slice(1).map(({ line, fields }) => {
+    const where = `line ${line}`;
+    if (fields.length !== header.length) throw new Error(`${where}: expected ${header.length} values, got ${fields.length}`);
+    const raw = Object.fromEntries(header.map((h, i) => [h, fields[i]]));
+    for (const name of REQUIRED) if (raw[name] === "") throw new Error(`${where}: missing ${name}`);
+    const cost = toNumber(raw.cost_per_task, "cost_per_task", where);
+    if (cost < 0) throw new Error(`${where}: cost_per_task must not be negative`);
+    const tasks = raw.tasks && raw.tasks.trim() ? toNumber(raw.tasks, "tasks", where) : 1;
+    if (tasks < 1 || !Number.isInteger(tasks)) throw new Error(`${where}: tasks must be a whole number, 1 or more`);
+    const row = { cost, tasks, score: toNumber(raw.score, "score", where) };
+    for (const name of ["model", "effort"]) {
+      row[name] = raw[name].trim();
+      if (!row[name]) throw new Error(`${where}: ${name} must be non-empty text`);
+      if (/[\p{C}\p{Zl}\p{Zp}]/u.test(row[name])) throw new Error(`${where}: ${name} contains control characters`);
+    }
+    const key = JSON.stringify([row.model, row.effort]);
+    if (seen.has(key)) throw new Error(`${where}: duplicate model and effort, first seen at ${seen.get(key)}`);
+    seen.set(key, where);
+    return row;
+  });
+}
+
+function checkHeader({ line, fields }) {
+  const header = fields.map((f) => f.trim().toLowerCase());
+  const missing = REQUIRED.filter((c) => !header.includes(c));
+  if (missing.length) throw new Error(`line ${line}: header is missing column(s): ${missing.join(", ")}`);
+  if (new Set(header).size !== header.length) throw new Error(`line ${line}: header has a repeated column`);
+  const unknown = header.filter((c) => !COLUMNS.includes(c));
+  if (unknown.length) throw new Error(`line ${line}: unknown column(s): ${unknown.join(", ")}`);
+  return header;
+}
+
+const dominates = (a, b) => a.score >= b.score && a.cost <= b.cost && (a.score > b.score || a.cost < b.cost);
+const cheapest = (rows) => rows.slice().sort((a, b) => a.cost - b.cost || b.score - a.score)[0] || null;
+
+function audit(rows, minScore) {
+  let total = 0;
+  const results = rows.map((row) => {
+    const by = cheapest(rows.filter((other) => dominates(other, row)));
+    const waste = by ? (row.cost - by.cost) * row.tasks : 0;
+    total += waste;
+    return { ...row, by, waste };
+  });
+  if (!Number.isFinite(total)) throw new Error("total waste is too large to compute; check cost_per_task and tasks");
+  const recommendation = minScore === null ? null : cheapest(rows.filter((r) => r.score >= minScore));
+  return { results, total, recommendation, count: results.filter((r) => r.by).length };
+}
+
+const money = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
+function render() {
+  $("demo-note").hidden = $("csv").value !== demoText;
+  try {
+    const min = $("min").value.trim() ? toNumber($("min").value, "minimum score", "input") : null;
+    const report = audit(parseRows($("csv").value), min);
+    $("count").textContent = `${report.count} of ${report.results.length}`;
+    $("waste").textContent = money(report.total);
+    const best = report.recommendation;
+    $("rec-label").textContent = min === null ? "Cheapest above threshold" : `Cheapest with score >= ${min}`;
+    $("rec").textContent = best ? `${best.model} (${best.effort})` : min === null ? "No threshold set" : "No row meets it";
+    $("rec-detail").textContent = best ? `score ${best.score}, ${money(best.cost)} per task` : "";
+    $("rows").replaceChildren(...report.results.map((r) => {
+      const tr = document.createElement("tr");
+      if (r.by) tr.className = "dominated";
+      const cells = [
+        [r.model], [r.effort], [r.score, "num"], [money(r.cost), "num"], [r.tasks.toLocaleString("en-US"), "num"],
+        [r.by ? "Dominated" : "OK", "status"], [r.by ? `${r.by.model} (${r.by.effort})` : "-"], [r.by ? money(r.waste) : "-", "num"],
+      ];
+      for (const [value, cls] of cells) {
+        const td = tr.insertCell();
+        td.textContent = value;
+        if (cls) td.className = cls;
+      }
+      return tr;
+    }));
+    $("error").hidden = true;
+    $("results").hidden = false;
+  } catch (err) {
+    $("error").textContent = err.message;
+    $("error").hidden = false;
+    $("results").hidden = true;
+  }
+}
+
+$("run").addEventListener("click", render);
+$("min").addEventListener("keydown", (e) => { if (e.key === "Enter") render(); });
+render();
+</script>
+</body>
+</html>
